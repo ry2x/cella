@@ -9,6 +9,7 @@ pub enum BackendChoice {
     Docker,
     #[value(name = "apple-container")]
     AppleContainer,
+    Podman,
 }
 
 impl BackendChoice {
@@ -16,14 +17,15 @@ impl BackendChoice {
         match self {
             Self::Docker => BackendKind::Docker,
             Self::AppleContainer => BackendKind::AppleContainer,
+            Self::Podman => BackendKind::Podman,
         }
     }
 }
 
 /// Resolve the container backend from user choice, auto-detecting if needed.
 ///
-/// When `choice` is `None`, auto-detection tries Docker first. Apple Container
-/// is only attempted when Docker is unavailable and the host is macOS.
+/// When `choice` is `None`, auto-detection tries Docker first, then Podman,
+/// and finally Apple Container as a macOS fallback.
 ///
 /// # Errors
 ///
@@ -35,6 +37,7 @@ pub fn resolve_backend(
     match choice {
         Some(BackendChoice::Docker) => connect_docker_backend(docker_host),
         Some(BackendChoice::AppleContainer) => connect_apple_container_backend(),
+        Some(BackendChoice::Podman) => connect_podman_backend(),
         None => auto_detect(docker_host),
     }
 }
@@ -47,13 +50,18 @@ fn auto_detect(
         return Ok(client);
     }
 
+    // Podman is second priority
+    if let Ok(client) = connect_podman_backend() {
+        return Ok(client);
+    }
+
     // Apple Container is lowest priority fallback
     if let Ok(client) = connect_apple_container_backend() {
         return Ok(client);
     }
 
     Err(
-        "No container backend available. Install Docker or Apple Container (macOS 26+, Apple Silicon)."
+        "No container backend available. Install Docker, Podman, or Apple Container (macOS 26+, Apple Silicon)."
             .into(),
     )
 }
@@ -78,4 +86,10 @@ fn connect_apple_container_backend() -> Result<Box<dyn ContainerBackend>, Box<dy
     );
 
     Ok(Box::new(cella_container::AppleContainerBackend::new(cli)))
+}
+
+fn connect_podman_backend() -> Result<Box<dyn ContainerBackend>, Box<dyn std::error::Error>> {
+    let cli = cella_podman::discovery::discover()
+        .ok_or("Podman CLI not found. Install from https://podman.io")?;
+    Ok(Box::new(cella_podman::PodmanBackend::new(cli)))
 }

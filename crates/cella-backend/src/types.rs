@@ -13,6 +13,7 @@ use std::path::PathBuf;
 pub enum BackendKind {
     Docker,
     AppleContainer,
+    Podman,
 }
 
 impl fmt::Display for BackendKind {
@@ -20,6 +21,7 @@ impl fmt::Display for BackendKind {
         match self {
             Self::Docker => f.write_str("docker"),
             Self::AppleContainer => f.write_str("apple-container"),
+            Self::Podman => f.write_str("podman"),
         }
     }
 }

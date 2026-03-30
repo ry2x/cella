@@ -343,6 +343,7 @@ dependencies = [
  "cella-git",
  "cella-network",
  "cella-orchestrator",
+ "cella-podman",
  "cella-port",
  "chrono",
  "clap",
@@ -540,6 +541,17 @@ dependencies = [
  "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "cella-podman"
+version = "0.0.10"
+dependencies = [
+ "cella-backend",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
 ]
