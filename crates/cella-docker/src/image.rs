@@ -25,22 +25,21 @@ pub(crate) fn normalize_user(raw: &str) -> String {
     }
 }
 
-/// Locate the docker binary, caching the result.
+/// Locate the docker-compatible binary (`docker` or `podman`), caching the result.
 fn docker_binary() -> Result<&'static str, CellaDockerError> {
     static BINARY: OnceLock<Result<&'static str, String>> = OnceLock::new();
     BINARY
         .get_or_init(|| {
-            let output = std::process::Command::new("docker")
-                .arg("--version")
-                .output();
-            match output {
-                Ok(o) if o.status.success() => Ok("docker"),
-                Ok(o) => Err(format!(
-                    "docker --version failed: {}",
-                    String::from_utf8_lossy(&o.stderr)
-                )),
-                Err(e) => Err(format!("docker not found: {e}")),
+            for bin in &["docker", "podman"] {
+                let output = std::process::Command::new(bin)
+                    .arg("--version")
+                    .output();
+                match output {
+                    Ok(o) if o.status.success() => return Ok(bin),
+                    _ => continue,
+                }
             }
+            Err("neither docker nor podman found in PATH".to_string())
         })
         .as_ref()
         .copied()
@@ -49,11 +48,14 @@ fn docker_binary() -> Result<&'static str, CellaDockerError> {
         })
 }
 
-/// Check if `docker buildx` is available, caching the result.
+/// Check if `buildx` is available for the detected binary, caching the result.
 fn has_buildx() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        std::process::Command::new("docker")
+        let Ok(bin) = docker_binary() else {
+            return false;
+        };
+        std::process::Command::new(bin)
             .args(["buildx", "version"])
             .output()
             .is_ok_and(|o| o.status.success())

@@ -89,6 +89,11 @@ fn connect_apple_container_backend() -> Result<Box<dyn ContainerBackend>, Box<dy
 }
 
 fn connect_podman_backend() -> Result<Box<dyn ContainerBackend>, Box<dyn std::error::Error>> {
+    // Require DOCKER_HOST to be set so the Docker-compatible API layer works.
+    // We do not mutate the environment; the user must configure it explicitly.
+    cella_podman::discovery::validate_docker_host()
+        .map_err(|msg| Box::<dyn std::error::Error>::from(msg))?;
+
     let cli = cella_podman::discovery::discover()
         .ok_or("Podman CLI not found. Install from https://podman.io")?;
     Ok(Box::new(cella_podman::PodmanBackend::new(cli)))
