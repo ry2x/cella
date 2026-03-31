@@ -2,11 +2,12 @@
 //!
 //! Searches for the `podman` binary using environment variables and `PATH`,
 //! then validates it by checking version output.
+//! Also discovers the Podman socket for Docker-compatible API access.
 
 use std::env;
 use std::path::{Path, PathBuf};
 
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::sdk::PodmanCli;
 use crate::sdk::run::run_cli;
@@ -47,6 +48,81 @@ pub fn discover() -> Option<PodmanCli> {
             debug!(error = %e, "binary at path is not a valid Podman CLI");
             None
         }
+    }
+}
+
+/// Discover the Podman Docker-compatible API socket path.
+///
+/// Strategy (in order):
+/// 1. `XDG_RUNTIME_DIR/podman/podman.sock` (rootless, Linux)
+/// 2. `~/.local/share/containers/podman/machine/*/podman.sock` (machine, macOS/Linux)
+/// 3. `/run/podman/podman.sock` (rootful, Linux)
+///
+/// Returns `None` if no socket is found.
+pub fn discover_socket() -> Option<PathBuf> {
+    // 1. Rootless Podman via XDG_RUNTIME_DIR (most common on Linux).
+    if let Ok(xdg) = env::var("XDG_RUNTIME_DIR") {
+        let path = PathBuf::from(format!("{xdg}/podman/podman.sock"));
+        if path.exists() {
+            info!(path = %path.display(), "discovered Podman rootless socket");
+            return Some(path);
+        }
+    }
+
+    // 2. Podman machine socket (macOS, or Linux with podman machine).
+    let home = env::var("HOME").ok()?;
+    let pattern = PathBuf::from(&home)
+        .join(".local/share/containers/podman/machine/*/podman.sock")
+        .to_string_lossy()
+        .to_string();
+    if let Ok(entries) = glob::glob(&pattern) {
+        for entry in entries.flatten() {
+            if entry.exists() {
+                info!(path = %entry.display(), "discovered Podman machine socket");
+                return Some(entry);
+            }
+        }
+    }
+
+    // 3. Rootful Podman socket.
+    let rootful = PathBuf::from("/run/podman/podman.sock");
+    if rootful.exists() {
+        info!(path = %rootful.display(), "discovered Podman rootful socket");
+        return Some(rootful);
+    }
+
+    None
+}
+
+/// Validate that `DOCKER_HOST` is set and points to a reachable Podman socket.
+///
+/// If `DOCKER_HOST` is already set, returns `Ok(())`.
+/// If not set but a Podman socket is found on disk, returns `Err` with a
+/// helpful message telling the user exactly what to export.
+/// If no socket is found either, returns a generic `Err`.
+///
+/// # Errors
+///
+/// Returns an error string when `DOCKER_HOST` is not configured.
+pub fn validate_docker_host() -> Result<(), String> {
+    if env::var("DOCKER_HOST").is_ok() {
+        return Ok(());
+    }
+
+    match discover_socket() {
+        Some(socket) => Err(format!(
+            "DOCKER_HOST is not set.\n\
+             Podman socket found at: {path}\n\
+             Run: export DOCKER_HOST=unix://{path}",
+            path = socket.display()
+        )),
+        None => Err(
+            "DOCKER_HOST is not set and no Podman socket was found.\n\
+             Start Podman and set DOCKER_HOST, for example:\n\
+             \n  systemctl --user start podman.socket\n\
+             \n  export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock"
+                .to_string(),
+        ),
     }
 }
 
