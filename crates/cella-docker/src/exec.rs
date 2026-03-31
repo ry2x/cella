@@ -9,7 +9,7 @@ use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions, Star
 use futures_util::{Stream, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
-use tracing::debug;
+use tracing::{debug, warn};
 
 pub use cella_backend::{ExecOptions, ExecResult, InteractiveExecOptions};
 
@@ -75,15 +75,36 @@ impl DockerClient {
         let start_result = self.inner().start_exec(&exec.id, None).await?;
 
         if let StartExecResults::Attached { mut output, .. } = start_result {
-            while let Some(chunk) = output.next().await {
-                match chunk? {
-                    LogOutput::StdOut { message } => {
-                        stdout.push_str(&String::from_utf8_lossy(&message));
+            // Podman's Docker-compatible API sometimes does not send EOF when
+            // the exec process exits. We work around this by periodically
+            // polling `inspect_exec` and breaking when an exit code appears.
+            const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+            loop {
+                match tokio::time::timeout(POLL_INTERVAL, output.next()).await {
+                    Ok(Some(chunk)) => match chunk? {
+                        LogOutput::StdOut { message } => {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        LogOutput::StdErr { message } => {
+                            stderr.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        _ => {}
+                    },
+                    Ok(None) => break, // Stream closed normally (Docker)
+                    Err(_) => {
+                        // Timed out waiting for next chunk — check if process exited
+                        match self.inner().inspect_exec(&exec.id).await {
+                            Ok(info) if info.exit_code.is_some() => {
+                                debug!("Exec stream did not close but process exited; breaking");
+                                break;
+                            }
+                            Ok(_) => {} // Still running, keep waiting
+                            Err(e) => {
+                                warn!("inspect_exec failed during stream poll: {e}");
+                                break;
+                            }
+                        }
                     }
-                    LogOutput::StdErr { message } => {
-                        stderr.push_str(&String::from_utf8_lossy(&message));
-                    }
-                    _ => {}
                 }
             }
         }
@@ -132,19 +153,36 @@ impl DockerClient {
         let start_result = self.inner().start_exec(&exec.id, None).await?;
 
         if let StartExecResults::Attached { mut output, .. } = start_result {
-            while let Some(chunk) = output.next().await {
-                match chunk? {
-                    LogOutput::StdOut { message } => {
-                        stdout.push_str(&String::from_utf8_lossy(&message));
-                        let _ = stdout_writer.write_all(&message);
-                        let _ = stdout_writer.flush();
+            const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+            loop {
+                match tokio::time::timeout(POLL_INTERVAL, output.next()).await {
+                    Ok(Some(chunk)) => match chunk? {
+                        LogOutput::StdOut { message } => {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                            let _ = stdout_writer.write_all(&message);
+                            let _ = stdout_writer.flush();
+                        }
+                        LogOutput::StdErr { message } => {
+                            stderr.push_str(&String::from_utf8_lossy(&message));
+                            let _ = stderr_writer.write_all(&message);
+                            let _ = stderr_writer.flush();
+                        }
+                        _ => {}
+                    },
+                    Ok(None) => break,
+                    Err(_) => {
+                        match self.inner().inspect_exec(&exec.id).await {
+                            Ok(info) if info.exit_code.is_some() => {
+                                debug!("Exec stream did not close but process exited; breaking");
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                warn!("inspect_exec failed during stream poll: {e}");
+                                break;
+                            }
+                        }
                     }
-                    LogOutput::StdErr { message } => {
-                        stderr.push_str(&String::from_utf8_lossy(&message));
-                        let _ = stderr_writer.write_all(&message);
-                        let _ = stderr_writer.flush();
-                    }
-                    _ => {}
                 }
             }
         }
